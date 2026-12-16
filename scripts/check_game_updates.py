@@ -10,6 +10,9 @@ app; only the actual manifest file listing (exact per-file sizes) requires
 ownership, which is why this script only detects *that an update happened*
 and leaves filling in sizes to a human via the created issue.
 
+Apps the Steam login cannot resolve are read from api.steamcmd.net, a
+public mirror of the same PICS data.
+
 Usage (intended to run inside GitHub Actions):
     python scripts/check_game_updates.py
 
@@ -33,7 +36,9 @@ SIZES_PATH = ROOT / "game_file_sizes.json"
 APPIDS_PATH = SCRIPT_DIR / "game_appids.json"
 
 GITHUB_API = "https://api.github.com"
+STEAMCMD_NET_API = "https://api.steamcmd.net/v1/info"
 ISSUE_LABEL = "game-update"
+LOGIN_ATTEMPTS = 3
 
 
 def load_json(path: Path) -> dict:
@@ -48,9 +53,19 @@ def fetch_build_ids(appids: dict[str, str]) -> dict[str, int]:
     stderr) rather than silently treating it as unchanged.
     """
     from steam.client import SteamClient
+    from steam.enums import EResult
 
     client = SteamClient()
-    result = client.anonymous_login()
+    # TryAnotherCM and ServiceUnavailable are transient: the client marks
+    # that CM bad and disconnects, so the next attempt picks another server.
+    for _ in range(LOGIN_ATTEMPTS):
+        result = client.anonymous_login()
+        if client.logged_on or result not in (
+            EResult.TryAnotherCM,
+            EResult.ServiceUnavailable,
+        ):
+            break
+        print(f"Steam anonymous login failed: {result!r}, retrying", file=sys.stderr)
     if not client.logged_on:
         print(f"Steam anonymous login failed: {result}", file=sys.stderr)
         return {}
@@ -83,6 +98,23 @@ def fetch_build_ids(appids: dict[str, str]) -> dict[str, int]:
     finally:
         client.logout()
 
+    return build_ids
+
+
+def fetch_build_ids_steamcmd_net(appids: dict[str, str]) -> dict[str, int]:
+    """Read public-branch build ids from api.steamcmd.net, skipping failures."""
+    build_ids: dict[str, int] = {}
+    for key, appid in appids.items():
+        try:
+            resp = requests.get(f"{STEAMCMD_NET_API}/{appid}", timeout=30)
+            resp.raise_for_status()
+            app_data = resp.json()["data"][appid]
+            build_ids[key] = int(app_data["depots"]["branches"]["public"]["buildid"])
+        except (requests.RequestException, KeyError, TypeError, ValueError) as e:
+            print(
+                f"{key} (appid {appid}): steamcmd.net lookup failed ({e})",
+                file=sys.stderr,
+            )
     return build_ids
 
 
@@ -149,6 +181,10 @@ def main() -> int:
     appids = load_json(APPIDS_PATH)
     sizes = load_json(SIZES_PATH)
     live_build_ids = fetch_build_ids(appids)
+    missing = {k: v for k, v in appids.items() if k not in live_build_ids}
+    if missing:
+        print(f"Reading {len(missing)} game(s) from steamcmd.net", file=sys.stderr)
+        live_build_ids.update(fetch_build_ids_steamcmd_net(missing))
 
     if not live_build_ids:
         print("Could not resolve any build ids from Steam", file=sys.stderr)
