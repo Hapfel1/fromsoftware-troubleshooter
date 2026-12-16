@@ -1,5 +1,12 @@
 # FromSoftware Troubleshooter - Release History
 
+## Release 1.9.1
+**Released:** December 16, 2026
+
+### Bug Fixes
+
+- Retry Steam login and fall back to steamcmd.net for build ids (#11) ([fd8d78b](https://github.com/Hapfel1/fromsoftware-troubleshooter/commit/fd8d78b8932b3b614e27f192ba5f62eb68c7ff50))
+
 ## Release 1.9.0
 **Released:** November 13, 2026
 
